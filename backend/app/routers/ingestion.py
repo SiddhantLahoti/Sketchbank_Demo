@@ -23,6 +23,9 @@ BASE_STORAGE = os.getenv("STORAGE_DIR", "storage")
 RAW_UPLOADS_DIR = os.path.join(BASE_STORAGE, "raw_uploads")
 TEMP_PAGES_DIR = os.path.join(BASE_STORAGE, "temp_pages")
 CROPPED_DIR = os.path.join(BASE_STORAGE, "cropped_products")
+POPPLER_BIN = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "../../../poppler/Library/bin")
+)
 
 os.makedirs(RAW_UPLOADS_DIR, exist_ok=True)
 os.makedirs(TEMP_PAGES_DIR, exist_ok=True)
@@ -72,7 +75,11 @@ async def upload_file(
 
     page_results = []
     if ext == "pdf":
-        pages = convert_from_path(saved_file_path, dpi=150)
+        pages = convert_from_path(
+    saved_file_path,
+    dpi=150,
+    poppler_path=POPPLER_BIN if os.path.exists(POPPLER_BIN) else None,
+)
     else:
         pages = [Image.open(saved_file_path).convert("RGB")]
 

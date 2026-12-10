@@ -225,32 +225,9 @@ def submit_metadata(payload: SubmitCockpitMetadata,background_tasks: BackgroundT
     if not cropped:
         raise HTTPException(status_code=404, detail="Cropped sketch not found.")
 
-    if not payload.is_backlog:
-        required_checks = {
-            "Sketch Date": payload.sketch_date,
-            "Grade": payload.grade,
-            "Initiation Trigger": payload.initiation_trigger,
-            "Creative Designer": payload.creative_designer,
-            "Concept Designer 1": payload.concept_designer_1,
-            "Main Category": payload.main_category,
-            "Category": payload.categories,
-            "Metal Type": payload.metal_type,
-            "Metal Weight": payload.metal_weight,
-            "Diamond Type": payload.diamond_type,
-            "Diamond Weight": payload.diamond_weight,
-            "Customer Number": payload.customer_number,
-            "Market": payload.market,
-        }
-        missing = [
-            label for label, val in required_checks.items()
-            if val is None or (isinstance(val, (str, list)) and len(val) == 0)
-        ]
-        if missing:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Missing compulsory fields for daily upload: {', '.join(missing)}"
-            )
-            
+    if not (payload.main_category or "").strip():
+        raise HTTPException(status_code=400, detail="Main Category is compulsory.")
+
     # Lock table briefly so simultaneous LAN submissions get sequential serial numbers
     db.execute(text("LOCK TABLE product_metadata IN SHARE ROW EXCLUSIVE MODE"))
     last_serial = db.query(func.max(models.ProductMetadata.serial_number)).scalar() or 0
@@ -272,6 +249,9 @@ def submit_metadata(payload: SubmitCockpitMetadata,background_tasks: BackgroundT
     else:
         final_sketch = payload.sketch_number.strip()
         saved_serial = extract_serial_from_sketch(final_sketch, next_serial)
+
+    if not final_sketch:
+        raise HTTPException(status_code=400, detail="Sketch Number is compulsory.")
 
     # Check uniqueness before inserting
     duplicate = db.query(models.ProductMetadata).filter_by(sketch_number=final_sketch).first()

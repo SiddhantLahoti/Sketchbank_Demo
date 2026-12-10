@@ -16,9 +16,9 @@ class User(Base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String, unique=True, index=True, nullable=False)
-    email = Column(String, unique=True, index=True, nullable=True)
     hashed_password = Column(String, nullable=False)
     role_id = Column(Integer, ForeignKey("roles.id"), default=1)
+    is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     role = relationship("Role")
@@ -160,8 +160,8 @@ class ProductMetadata(Base):
     cropped_product_id = Column(Integer, ForeignKey("cropped_products.id"), unique=True)
 
     # 1. Identity, Initiation & Designers
-    sketch_number = Column(String(100), unique=True, index=True, nullable=True)
-    style_number = Column(String(100), index=True, nullable=False)
+    sketch_number = Column(String(100), unique=True, index=True, nullable=False)
+    style_number = Column(String(100), index=True, nullable=True)
     initiation_type = Column(String(50), default="Internal")        # Internal / Customer
     initiation_trigger = Column(String(100), nullable=True)        # Merchandiser, BDM, etc.
     creative_designer = Column(String(100), nullable=True)

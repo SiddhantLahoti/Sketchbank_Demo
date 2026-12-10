@@ -2,21 +2,9 @@ import React, { useState, useEffect, useRef } from "react";
 import { api, getImageUrl } from "../../services/api";
 import MetadataForm, { getInitialMetadataForm } from "../common/MetadataForm";
 import ImageZoomModal from "../common/ImageZoomModal";
-const REQUIRED_DAILY_FIELDS = [
+const REQUIRED_FIELDS = [
   { key: "sketch_number", label: "Sketch Number" },
-  { key: "sketch_date", label: "Sketch Date" },
-  { key: "grade", label: "Grade" },
-  { key: "initiation_trigger", label: "Initiation Trigger" },
-  { key: "creative_designer", label: "Creative Designer" },
-  { key: "concept_designer_1", label: "Concept Designer 1" },
   { key: "main_category", label: "Main Category" },
-  { key: "categories", label: "Category", isArray: true },
-  { key: "metal_type", label: "Metal Type" },
-  { key: "metal_weight", label: "Metal Weight" },
-  { key: "diamond_type", label: "Diamond Type" },
-  { key: "diamond_weight", label: "Diamond Weight" },
-  { key: "customer_number", label: "Customer Number" },
-  { key: "market", label: "Market" },
 ];
 const DRAFT_STORAGE_KEY = "sketchbank_metadata_drafts";
 const SESSION_STORAGE_KEY = "sketchbank_upload_session";
@@ -379,16 +367,14 @@ const confirmCrops = async () => {
   // --- SUB-VIEW 3: METADATA SUBMISSION ---
   const handleMetadataSubmit = async () => {
     if (!selectedQueueItem) return;
-    if (mode === "daily") {
-  const missing = REQUIRED_DAILY_FIELDS.filter((f) =>
-    f.isArray ? !formData[f.key]?.length : !String(formData[f.key] ?? "").trim()
-  ).map((f) => f.label);
+    const missing = REQUIRED_FIELDS.filter(
+      (f) => !String(formData[f.key] ?? "").trim()
+    ).map((f) => f.label);
 
-  if (missing.length > 0) {
-    alert(`Please fill all compulsory fields before saving:\n• ${missing.join("\n• ")}`);
-    return;
-  }
-}
+    if (missing.length > 0) {
+      alert(`Please fill all compulsory fields before saving:\n• ${missing.join("\n• ")}`);
+      return;
+    }
 
     setIsSubmitting(true);
     setSubmitMessage("");

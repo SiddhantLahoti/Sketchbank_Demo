@@ -176,8 +176,10 @@ export default function MetadataForm({
           <div className={`grid ${isBacklog ? "grid-cols-1" : "grid-cols-2"} gap-2`}>
             <div>
               <div className="flex items-center justify-between mb-0.5">
-                <label className="text-[10px] font-bold text-slate-700">Sketch Number</label>
-                {!isEditMode && !formData.auto_generate_sketch && (
+                <label className="text-[10px] font-bold text-slate-700">
+                  Sketch Number <span className="text-rose-500">*</span>
+                </label>
+              {!isEditMode && !formData.auto_generate_sketch && (
                   <button
                     type="button"
                     onClick={() => setFormData({ ...formData, auto_generate_sketch: true })}
@@ -377,7 +379,9 @@ export default function MetadataForm({
           </span>
 
           <div>
-            <label className="block text-[10px] font-bold text-slate-700 mb-1">Main Category</label>
+            <label className="block text-[10px] font-bold text-slate-700 mb-1">
+              Main Category <span className="text-rose-500">*</span>
+            </label>
             <div className="flex flex-wrap gap-1">
               {(dropdowns.main_categories || []).map((cat) => (
                 <button

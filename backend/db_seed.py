@@ -1,9 +1,7 @@
-# backend/db_seed.py
-from passlib.context import CryptContext
+# backend/db_seed.py (replace the top imports & user seeding block)
 from app.database.database import SessionLocal
 from app.database import models
-
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+from app.security import hash_password
 
 CASCADE_DATA = {
     "Ring": {
@@ -78,11 +76,16 @@ def seed():
             db.add(des_role)
         db.commit()
 
-        # Seed designers as login users
-        hashed_pwd = pwd_context.hash("diwali")
-        for name in ["anurag", "sandip","ayushi"]:
-            if not db.query(models.User).filter_by(username=name).first():
-                db.add(models.User(username=name, email=f"{name}@company.com", hashed_password=hashed_pwd, role_id=des_role.id))
+        # Seed initial Admin user
+        if not db.query(models.User).filter_by(username="admin").first():
+            db.add(
+                models.User(
+                    username="admin",
+                    hashed_password=hash_password("admin123"),  # Change this password after first login
+                    role_id=admin_role.id,
+                    is_active=True,
+                )
+            )
 
         print("Seeding lookup tables...")
         for m in METALS:

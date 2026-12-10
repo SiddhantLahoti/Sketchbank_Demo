@@ -3,6 +3,28 @@
 const HOST = typeof window !== "undefined" ? window.location.hostname : "localhost";
 export const API_BASE_URL = `http://${HOST}:8000`;
 
+export const TOKEN_STORAGE_KEY = "sketchbank_token";
+export const USER_STORAGE_KEY = "sketchbank_user";
+
+export function getAuthToken() {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+export function setAuthSession(authData) {
+  if (typeof window === "undefined") return;
+  if (authData?.access_token) {
+    localStorage.setItem(TOKEN_STORAGE_KEY, authData.access_token);
+  }
+  localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(authData));
+}
+
+export function clearAuthSession() {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem(TOKEN_STORAGE_KEY);
+  localStorage.removeItem(USER_STORAGE_KEY);
+}
+
 /**
  * Converts a relative backend storage path (e.g. "/storage/cropped_products/x.png")
  * into a full network-accessible URL.
@@ -28,13 +50,15 @@ function buildQuery(params = {}) {
 }
 
 /**
- * Core fetch wrapper for JSON and FormData requests.
+ * Core fetch wrapper for JSON and FormData requests with automatic JWT attachment.
  */
 async function request(endpoint, options = {}) {
   const isFormData = options.body instanceof FormData;
+  const token = getAuthToken();
 
   const headers = {
     ...(isFormData ? {} : { "Content-Type": "application/json" }),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(options.headers || {}),
   };
 
@@ -46,6 +70,14 @@ async function request(endpoint, options = {}) {
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
+    // Auto-logout on expired/invalid token or suspended account (except on login attempt itself)
+    const isAuthEndpoint = endpoint.startsWith("/api/auth/login");
+    if (!isAuthEndpoint && (response.status === 401 || (response.status === 403 && data.detail?.toLowerCase().includes("suspended")))) {
+      clearAuthSession();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("sketchbank:unauthorized"));
+      }
+    }
     throw new Error(data.detail || `Request failed with status ${response.status}`);
   }
 
@@ -61,7 +93,48 @@ export const api = {
     });
   },
 
-  // --- 2. INGESTION & CROPPING (Tab 1) ---
+  getMe() {
+    return request("/api/auth/me");
+  },
+
+  // --- 2. ADMIN USER MANAGEMENT ---
+  getAdminRoles() {
+    return request("/api/admin/roles");
+  },
+
+  getAdminUsers() {
+    return request("/api/admin/users");
+  },
+
+  createAdminUser(payload) {
+    // payload: { username, email, password, role_id }
+    return request("/api/admin/users", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  changeUserPassword(userId, newPassword) {
+    return request(`/api/admin/users/${userId}/password`, {
+      method: "PUT",
+      body: JSON.stringify({ new_password: newPassword }),
+    });
+  },
+
+  toggleUserStatus(userId, isActive) {
+    return request(`/api/admin/users/${userId}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ is_active: isActive }),
+    });
+  },
+
+  deleteAdminUser(userId) {
+    return request(`/api/admin/users/${userId}`, {
+      method: "DELETE",
+    });
+  },
+
+  // --- 3. INGESTION & CROPPING (Tab 1) ---
   uploadSketchFile(file, userId) {
     const formData = new FormData();
     formData.append("file", file);
@@ -74,33 +147,26 @@ export const api = {
   },
 
   confirmCrops(payload) {
-    // payload: { file_id, page_number, page_image_path, boxes, user_id }
     return request("/api/ingestion/confirm-crops", {
       method: "POST",
       body: JSON.stringify(payload),
     });
   },
 
-  rotatePage: async (payload) => {
-    const res = await fetch("api/ingestion/rotate-page", {
+  rotatePage(payload) {
+    return request("/api/ingestion/rotate-page", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    if (!res.ok) throw new Error((await res.json()).detail || "Failed to rotate page");
-    return res.json();
   },
 
-  deletePendingCrop: async (cropId) => {
-    const res = await fetch(`${API_BASE}/api/ingestion/pending-crops/${cropId}`, {
+  deletePendingCrop(cropId) {
+    return request(`/api/ingestion/pending-crops/${cropId}`, {
       method: "DELETE",
     });
-    if (!res.ok) throw new Error((await res.json()).detail || "Failed to delete crop");
-    return res.json();
   },
-  
 
-  // --- 3. METADATA & PENDING QUEUE ---
+  // --- 4. METADATA & PENDING QUEUE ---
   getMasterDropdowns() {
     return request("/api/metadata/dropdowns/master");
   },
@@ -127,15 +193,13 @@ export const api = {
     return request("/api/metadata/next-serial");
   },
 
-
-  // --- 4. TEXTUAL & CATALOG SEARCH ---
+  // --- 5. TEXTUAL & CATALOG SEARCH ---
   searchProducts(filters = {}) {
-    // filters: { q, main_category, category, metal_type, diamond_type, creative_designer, customer_name, market, is_exclusive, page, limit }
     const query = buildQuery(filters);
     return request(`/api/search/products${query}`);
   },
 
-  // --- 5. VISUAL SIMILARITY SEARCH ---
+  // --- 6. VISUAL SIMILARITY SEARCH ---
   searchSimilarByFile(file, { min_similarity = 0.65, main_category = "", limit = 24 } = {}) {
     const formData = new FormData();
     formData.append("file", file);
@@ -157,28 +221,25 @@ export const api = {
       method: "POST",
     });
   },
-  
+
   searchSimilarByText(q, { min_similarity = 0.12, main_category = "", limit = 24 } = {}) {
     const query = buildQuery({ q, min_similarity, main_category, limit });
     return request(`/api/similarity/search-by-text${query}`);
   },
 
-
-  // --- 6. PRODUCTIVITY REPORTS ---
+  // --- 7. PRODUCTIVITY REPORTS ---
   getProductivityReport(params = {}) {
-    // params: { time_range, start_date, end_date }
     const query = buildQuery(params);
     return request(`/api/reports/productivity${query}`);
   },
 
-  // --- 7. AUDIT LOGS ---
+  // --- 8. AUDIT LOGS ---
   getAuditLogs(params = {}) {
-    // params: { q, action, username, start_date, end_date, page, limit }
     const query = buildQuery(params);
     return request(`/api/logs${query}`);
   },
 
-  // --- 8. MASTER DATA MANAGEMENT ---
+  // --- 9. MASTER DATA MANAGEMENT ---
   getMasterItems(entity) {
     return request(`/api/masters/${entity}`);
   },
@@ -202,6 +263,4 @@ export const api = {
       method: "DELETE",
     });
   },
-
-  
 };

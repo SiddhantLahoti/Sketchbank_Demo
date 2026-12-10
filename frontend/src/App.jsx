@@ -1,5 +1,12 @@
-import React, { useState, useEffect } from "react";
-import { api } from "./services/api";
+// frontend/src/App.jsx
+import React, { useState, useEffect, useMemo } from "react";
+import {
+  api,
+  getAuthToken,
+  setAuthSession,
+  clearAuthSession,
+  USER_STORAGE_KEY,
+} from "./services/api";
 import Navbar from "./components/common/Navbar";
 import Tab1Upload from "./components/tabs/Tab1Upload";
 import TextualSearch from "./components/tabs/TextualSearch";
@@ -7,30 +14,75 @@ import ImageSimilarity from "./components/tabs/ImageSimilarity";
 import ProductivityReport from "./components/tabs/ProductivityReport";
 import LogsViewer from "./components/tabs/LogsViewer";
 import MasterManager from "./components/tabs/MasterManager";
+import AdminUsers from "./components/tabs/AdminUsers";
 
-const TABS = [
+const BASE_TABS = [
   "Sketch Upload",
   "Textual Search",
   "Image Similarity",
   "Master Data",
   "Productivity Report",
   "Logs",
-  "My Profile",
 ];
 
 export default function App() {
   const [user, setUser] = useState(null);
+  const [checkingSession, setCheckingSession] = useState(true);
   const [activeTab, setActiveTab] = useState("Sketch Upload");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
+  const isAdmin = user?.role?.toLowerCase() === "admin";
+
+  const visibleTabs = useMemo(() => {
+    return isAdmin
+      ? [...BASE_TABS, "User Management", "My Profile"]
+      : [...BASE_TABS, "My Profile"];
+  }, [isAdmin]);
+
+  // Verify existing JWT session on initial page load
   useEffect(() => {
-    const cached = localStorage.getItem("sketchbank_user");
-    if (cached) {
-      setUser(JSON.parse(cached));
-    }
+    const restoreSession = async () => {
+      const token = getAuthToken();
+      const cached = localStorage.getItem(USER_STORAGE_KEY);
+
+      if (!token) {
+        clearAuthSession();
+        setCheckingSession(false);
+        return;
+      }
+
+      if (cached) {
+        try {
+          setUser(JSON.parse(cached));
+        } catch {
+          // Ignore malformed cache; /me will refresh it
+        }
+      }
+
+      try {
+        const freshProfile = await api.getMe();
+        setUser((prev) => ({ ...(prev || {}), ...freshProfile }));
+      } catch {
+        clearAuthSession();
+        setUser(null);
+      } finally {
+        setCheckingSession(false);
+      }
+    };
+
+    restoreSession();
+
+    const handleUnauthorized = () => {
+      setUser(null);
+      setActiveTab("Sketch Upload");
+      setError("Your session has expired or your account was suspended.");
+    };
+
+    window.addEventListener("sketchbank:unauthorized", handleUnauthorized);
+    return () => window.removeEventListener("sketchbank:unauthorized", handleUnauthorized);
   }, []);
 
   const handleLogin = async (e) => {
@@ -40,8 +92,8 @@ export default function App() {
 
     try {
       const data = await api.login(username, password);
+      setAuthSession(data);
       setUser(data);
-      localStorage.setItem("sketchbank_user", JSON.stringify(data));
       setActiveTab("Sketch Upload");
     } catch (err) {
       setError(err.message);
@@ -51,11 +103,20 @@ export default function App() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem("sketchbank_user");
+    clearAuthSession();
     setUser(null);
     setUsername("");
     setPassword("");
+    setActiveTab("Sketch Upload");
   };
+
+  if (checkingSession) {
+    return (
+      <main className="min-h-screen bg-[#f4f7fb] flex items-center justify-center text-slate-500 text-sm">
+        Verifying session...
+      </main>
+    );
+  }
 
   // --- 1. LOGIN GATEKEEPER ---
   if (!user) {
@@ -122,7 +183,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#f4f7fb] text-slate-800 flex flex-col">
       <Navbar
-        tabs={TABS}
+        tabs={visibleTabs}
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         user={user}
@@ -139,14 +200,16 @@ export default function App() {
           <ProductivityReport />
         ) : activeTab === "Logs" ? (
           <LogsViewer />
-        ): activeTab === "Master Data" ? (
+        ) : activeTab === "Master Data" ? (
           <MasterManager />
-        ): activeTab === "My Profile" ? (
+        ) : activeTab === "User Management" && isAdmin ? (
+          <AdminUsers currentUserId={user.user_id} />
+        ) : activeTab === "My Profile" ? (
           <div className="max-w-md mx-auto w-full bg-white border border-slate-200 rounded-2xl p-8 space-y-6 shadow-sm">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div>
                 <h2 className="text-lg font-bold text-slate-900">User Profile</h2>
-                <p className="text-xs text-slate-500">Currently active session</p>
+                <p className="text-xs text-slate-500">Currently active JWT session</p>
               </div>
               <span className="px-3 py-1 bg-blue-50 border border-blue-200 text-blue-700 text-xs font-semibold rounded-full uppercase">
                 {user.role}
@@ -162,10 +225,7 @@ export default function App() {
                 <span className="text-slate-500">Username:</span>
                 <span className="font-semibold text-blue-600">{user.username}</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Email:</span>
-                <span className="text-slate-800">{user.email}</span>
-              </div>
+              
             </div>
 
             <button
