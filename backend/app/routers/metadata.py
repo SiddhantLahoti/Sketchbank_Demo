@@ -280,8 +280,8 @@ def submit_metadata(payload: SubmitCockpitMetadata,background_tasks: BackgroundT
 
     final_style = (
         payload.style_number.strip()
-        if payload.style_number
-        else f"ST-{uuid.uuid4().hex[:6].upper()}"
+        if payload.style_number and payload.style_number.strip()
+        else None
     )
 
     metadata_entry = models.ProductMetadata(

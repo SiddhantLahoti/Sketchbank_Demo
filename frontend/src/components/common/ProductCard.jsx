@@ -13,7 +13,7 @@ export default function ProductCard({ item, variant = "catalog", onAction }) {
         <div className="relative h-48 bg-[#F8FAFC] border border-slate-100 rounded-xl overflow-hidden flex items-center justify-center p-3 mb-2.5">
           <img
             src={getImageUrl(item.image_url)}
-            alt={item.style_number}
+            alt={item.style_number || "-"}
             className="max-h-full max-w-full object-contain group-hover:scale-105 transition duration-200"
           />
 

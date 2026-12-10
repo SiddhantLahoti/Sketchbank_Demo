@@ -54,6 +54,14 @@ export default function Tab1Upload({ userId, username }) {
   const [startPos, setStartPos] = useState(null);
   const [tempBox, setTempBox] = useState(null);
 
+  // Review Tool Mode: "box" | "erase"
+  const [reviewTool, setReviewTool] = useState("box");
+  const [brushRadius, setBrushRadius] = useState(18); // radius in original image pixels
+  const [pageErases, setPageErases] = useState({}); // { [pageIdx]: Array<Array<{x, y, r}>> }
+  const [currentStroke, setCurrentStroke] = useState([]);
+  const [cursorPos, setCursorPos] = useState(null);
+  const [isRotating, setIsRotating] = useState(false);
+
   // Metadata & Queue state
   const [pendingQueue, setPendingQueue] = useState([]);
   const [selectedQueueItem, setSelectedQueueItem] = useState(null);
@@ -176,37 +184,64 @@ setFormData((prev) => ({ ...prev, main_category: prev.main_category || data.main
     };
   };
 
-  const handleMouseDown = (e) => {
-    if (!imageRef.current) return;
-    const rect = imageRef.current.getBoundingClientRect();
-    const { scaleX, scaleY } = getScaleFactors();
+  const activeStrokes = pageErases[currentPageIdx] || [];
 
-    const origX = (e.clientX - rect.left) / scaleX;
-    const origY = (e.clientY - rect.top) / scaleY;
+const handleMouseDown = (e) => {
+  if (!imageRef.current) return;
+  const rect = imageRef.current.getBoundingClientRect();
+  const { scaleX, scaleY } = getScaleFactors();
 
-    setIsDrawing(true);
+  const origX = (e.clientX - rect.left) / scaleX;
+  const origY = (e.clientY - rect.top) / scaleY;
+
+  setIsDrawing(true);
+  if (reviewTool === "erase") {
+    setCurrentStroke([{ x: origX, y: origY, r: brushRadius }]);
+  } else {
     setStartPos({ x: origX, y: origY });
     setTempBox({ x1: origX, y1: origY, x2: origX, y2: origY });
-  };
+  }
+};
 
-  const handleMouseMove = (e) => {
-    if (!isDrawing || !startPos || !imageRef.current) return;
-    const rect = imageRef.current.getBoundingClientRect();
-    const { scaleX, scaleY } = getScaleFactors();
+const handleMouseMove = (e) => {
+  if (!imageRef.current) return;
+  const rect = imageRef.current.getBoundingClientRect();
+  const { scaleX, scaleY } = getScaleFactors();
 
-    const currentX = (e.clientX - rect.left) / scaleX;
-    const currentY = (e.clientY - rect.top) / scaleY;
+  const currentX = (e.clientX - rect.left) / scaleX;
+  const currentY = (e.clientY - rect.top) / scaleY;
 
-    setTempBox({
-      x1: Math.min(startPos.x, currentX),
-      y1: Math.min(startPos.y, currentY),
-      x2: Math.max(startPos.x, currentX),
-      y2: Math.max(startPos.y, currentY),
+  if (reviewTool === "erase") {
+    setCursorPos({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+    if (!isDrawing) return;
+    setCurrentStroke((prev) => {
+      const last = prev[prev.length - 1];
+      // Sample points smoothly every few pixels for continuous circular strokes
+      if (last && Math.hypot(currentX - last.x, currentY - last.y) < brushRadius * 0.35) {
+        return prev;
+      }
+      return [...prev, { x: currentX, y: currentY, r: brushRadius }];
     });
-  };
+    return;
+  }
 
-  const handleMouseUp = () => {
-    if (isDrawing && tempBox) {
+  if (!isDrawing || !startPos) return;
+  setTempBox({
+    x1: Math.min(startPos.x, currentX),
+    y1: Math.min(startPos.y, currentY),
+    x2: Math.max(startPos.x, currentX),
+    y2: Math.max(startPos.y, currentY),
+  });
+};
+
+const handleMouseUp = () => {
+  if (isDrawing) {
+    if (reviewTool === "erase" && currentStroke.length > 0) {
+      setPageErases((prev) => ({
+        ...prev,
+        [currentPageIdx]: [...(prev[currentPageIdx] || []), currentStroke],
+      }));
+    } else if (reviewTool === "box" && tempBox) {
       if (tempBox.x2 - tempBox.x1 > 20 && tempBox.y2 - tempBox.y1 > 20) {
         setCurrentBoxes((prev) => [
           ...prev,
@@ -219,25 +254,76 @@ setFormData((prev) => ({ ...prev, main_category: prev.main_category || data.main
         ]);
       }
     }
-    setIsDrawing(false);
-    setStartPos(null);
-    setTempBox(null);
-  };
+  }
+  setIsDrawing(false);
+  setStartPos(null);
+  setTempBox(null);
+  setCurrentStroke([]);
+};
 
-  const deleteBox = (idxToDelete) => {
-    setCurrentBoxes((prev) => prev.filter((_, idx) => idx !== idxToDelete));
-  };
+const undoLastErase = () => {
+  setPageErases((prev) => {
+    const list = prev[currentPageIdx] || [];
+    if (list.length === 0) return prev;
+    return { ...prev, [currentPageIdx]: list.slice(0, -1) };
+  });
+};
 
-  const goToPage = (newIdx) => {
-    if (!uploadData || newIdx < 0 || newIdx >= uploadData.total_pages) return;
-    setCurrentPageIdx(newIdx);
-    setCurrentBoxes(uploadData.pages[newIdx]?.boxes || []);
+const handleRotatePage = async () => {
+  if (!activePage || isRotating) return;
+  setIsRotating(true);
+  try {
+    const res = await api.rotatePage({
+      page_image_path: activePage.page_image_path,
+    });
+
+    const cacheBuster = `?t=${Date.now()}`;
+    const baseImgUrl = activePage.page_image_url.split("?")[0];
+
+    setUploadData((prev) => {
+      const updatedPages = [...prev.pages];
+      updatedPages[currentPageIdx] = {
+        ...updatedPages[currentPageIdx],
+        original_width: res.original_width,
+        original_height: res.original_height,
+        boxes: res.boxes,
+        page_image_url: `${baseImgUrl}${cacheBuster}`,
+      };
+      return { ...prev, pages: updatedPages };
+    });
+
+    setCurrentBoxes(res.boxes || []);
+    setPageErases((prev) => ({ ...prev, [currentPageIdx]: [] }));
     setImgDimensions(null);
-  };
+  } catch (err) {
+    alert("Error rotating page: " + err.message);
+  } finally {
+    setIsRotating(false);
+  }
+};
 
-  const confirmCrops = async () => {
+const deleteBox = (idxToDelete) => {
+  setCurrentBoxes((prev) => prev.filter((_, idx) => idx !== idxToDelete));
+};
+
+const goToPage = (newIdx) => {
+  if (!uploadData || newIdx < 0 || newIdx >= uploadData.total_pages) return;
+  setCurrentPageIdx(newIdx);
+  setCurrentBoxes(uploadData.pages[newIdx]?.boxes || []);
+  setImgDimensions(null);
+};
+
+const confirmCrops = async () => {
     if (!activePage) return;
     setIsUploading(true);
+
+    const erasePoints = (pageErases[currentPageIdx] || [])
+      .flat()
+      .map((pt) => ({
+        x: Math.round(pt.x),
+        y: Math.round(pt.y),
+        r: Math.round(pt.r),
+      }));
 
     try {
       await api.confirmCrops({
@@ -245,14 +331,42 @@ setFormData((prev) => ({ ...prev, main_category: prev.main_category || data.main
         page_number: activePage.page_number,
         page_image_path: activePage.page_image_path,
         boxes: currentBoxes,
+        erase_points: erasePoints,
         user_id: userId,
       });
 
       await loadPendingQueue();
 
-      if (uploadData && currentPageIdx < uploadData.total_pages - 1) {
-        goToPage(currentPageIdx + 1);
+      // Remove the confirmed page from review pages & shift eraser state
+      const remainingPages = (uploadData?.pages || []).filter(
+        (_, idx) => idx !== currentPageIdx
+      );
+
+      setPageErases((prev) => {
+        const updated = {};
+        Object.keys(prev).forEach((k) => {
+          const idx = Number(k);
+          if (idx < currentPageIdx) updated[idx] = prev[idx];
+          else if (idx > currentPageIdx) updated[idx - 1] = prev[idx];
+        });
+        return updated;
+      });
+
+      if (remainingPages.length > 0) {
+        const nextIdx = Math.min(currentPageIdx, remainingPages.length - 1);
+        setUploadData((prev) => ({
+          ...prev,
+          pages: remainingPages,
+          total_pages: remainingPages.length,
+        }));
+        setCurrentPageIdx(nextIdx);
+        setCurrentBoxes(remainingPages[nextIdx]?.boxes || []);
+        setImgDimensions(null);
       } else {
+        setUploadData(null);
+        setCurrentPageIdx(0);
+        setCurrentBoxes([]);
+        setImgDimensions(null);
         setSubView("metadata");
       }
     } catch (err) {
@@ -292,7 +406,9 @@ setFormData((prev) => ({ ...prev, main_category: prev.main_category || data.main
         total_weight_2: formData.total_weight_2 ? parseFloat(formData.total_weight_2) : null,
       });
 
-      setSubmitMessage(`Saved: ${result.sketch_number} (${result.style_number})`);
+        setSubmitMessage(
+          `Saved: ${result.sketch_number}${result.style_number ? ` (${result.style_number})` : ""}`
+        );
 
       // Remove saved crop from localStorage drafts
       const drafts = readDrafts();
@@ -319,6 +435,38 @@ setFormData((prev) => ({ ...prev, main_category: prev.main_category || data.main
   };
 
   const { scaleX, scaleY } = getScaleFactors();
+const handleDeletePendingCrop = async (cropToDelete, e) => {
+    if (e) e.stopPropagation();
+    if (!cropToDelete) return;
+    if (!window.confirm(`Delete Crop #${cropToDelete.id} (Page ${cropToDelete.page_number}) permanently?`)) {
+      return;
+    }
+
+    try {
+      await api.deletePendingCrop(cropToDelete.id);
+
+      const drafts = readDrafts();
+      delete drafts[cropToDelete.id];
+      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(drafts));
+
+      const updatedQueue = pendingQueue.filter((item) => item.id !== cropToDelete.id);
+      setPendingQueue(updatedQueue);
+
+      if (selectedQueueItem?.id === cropToDelete.id) {
+        const nextItem = updatedQueue.length > 0 ? updatedQueue[0] : null;
+        setSelectedQueueItem(nextItem);
+        if (nextItem && drafts[nextItem.id]) {
+          setFormData(drafts[nextItem.id].formData);
+          if (drafts[nextItem.id].mode) setMode(drafts[nextItem.id].mode);
+        } else {
+          setFormData(getInitialMetadataForm(dropdowns.main_categories?.[0] || ""));
+        }
+      }
+    } catch (err) {
+      alert("Error deleting crop: " + err.message);
+    }
+  };
+
 
   return (
     <div className="flex flex-col gap-6">
@@ -397,83 +545,188 @@ setFormData((prev) => ({ ...prev, main_category: prev.main_category || data.main
       )}
 
       {/* --- SUBVIEW 2: REVIEW CANVAS & BOX EDITOR --- */}
-      {subView === "review" && activePage && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm flex flex-col gap-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-            <div>
-              <div className="flex items-center gap-3">
-                <h3 className="text-sm font-bold text-slate-900">
-                  Review Detections (Page {currentPageIdx + 1} of {uploadData?.total_pages})
-                </h3>
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={() => goToPage(currentPageIdx - 1)}
-                    disabled={currentPageIdx === 0}
-                    className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded disabled:opacity-30"
-                  >
-                    ← Prev
-                  </button>
-                  <button
-                    onClick={() => goToPage(currentPageIdx + 1)}
-                    disabled={!uploadData || currentPageIdx >= uploadData.total_pages - 1}
-                    className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded disabled:opacity-30"
-                  >
-                    Next →
-                  </button>
-                </div>
+    {subView === "review" && activePage && (
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                Review Detections (Page {activePage.page_number} ({uploadData?.total_pages} unconfirmed left))
+              </h3>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => goToPage(currentPageIdx - 1)}
+                  disabled={currentPageIdx === 0}
+                  className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded disabled:opacity-30"
+                >
+                  ← Prev
+                </button>
+                <button
+                  onClick={() => goToPage(currentPageIdx + 1)}
+                  disabled={!uploadData || currentPageIdx >= uploadData.total_pages - 1}
+                  className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded disabled:opacity-30"
+                >
+                  Next →
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRotatePage}
+                  disabled={isRotating}
+                  title="Rotate page 90° clockwise"
+                  className="ml-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-800 text-xs font-bold rounded transition disabled:opacity-40"
+                >
+                  {isRotating ? "Rotating..." : "↻ Rotate 90°"}
+                </button>
               </div>
-              <p className="text-xs text-slate-500">
-                Click any red box to remove it, or click-and-drag directly on the image to draw a new box.
-              </p>
             </div>
-
-            <div className="flex items-center gap-3">
-              <span className="text-xs font-semibold text-slate-600">
-                {currentBoxes.length} Sketches Found
-              </span>
-              <button
-                onClick={confirmCrops}
-                disabled={isUploading}
-                className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
-              >
-                {isUploading
-                  ? "Cropping..."
-                  : uploadData && currentPageIdx < uploadData.total_pages - 1
-                  ? "Confirm & Next Page →"
-                  : "Confirm & Send to Queue →"}
-              </button>
-            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {reviewTool === "box"
+                ? "Click ✕ on any red box to remove it, or drag on the page to draw a new box."
+                : "Click or drag the circular brush to whiten stray pencil lines or smudges."}
+            </p>
           </div>
 
-          <div
-            className="relative border border-slate-300 rounded-xl overflow-hidden self-center select-none cursor-crosshair bg-slate-50"
-            onMouseDown={handleMouseDown}
-            onMouseMove={handleMouseMove}
-            onMouseUp={handleMouseUp}
-          >
-            <img
-              ref={imageRef}
-              src={getImageUrl(activePage.page_image_url)}
-              alt="Page Scan"
-              onLoad={(e) => {
-                const target = e.currentTarget;
-                setImgDimensions({ width: target.clientWidth, height: target.clientHeight });
-              }}
-              className="max-h-[680px] w-auto object-contain block pointer-events-none"
-            />
+          {/* Tool Switcher: Draw Box vs Circular Eraser */}
+          <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
+            <div className="flex rounded-lg bg-slate-200/70 p-0.5">
+              <button
+                type="button"
+                onClick={() => setReviewTool("box")}
+                className={`px-2.5 py-1 rounded-md text-xs font-bold transition ${
+                  reviewTool === "box"
+                    ? "bg-white text-blue-600 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                ▭ Draw Box
+              </button>
+              <button
+                type="button"
+                onClick={() => setReviewTool("erase")}
+                className={`px-2.5 py-1 rounded-md text-xs font-bold transition ${
+                  reviewTool === "erase"
+                    ? "bg-white text-rose-600 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                ⚪ Circular Eraser
+              </button>
+            </div>
 
-            {currentBoxes.map((box, idx) => {
-              const left = box.x1 * scaleX;
-              const top = box.y1 * scaleY;
-              const width = (box.x2 - box.x1) * scaleX;
-              const height = (box.y2 - box.y1) * scaleY;
-
-              return (
-                <div
-                  key={idx}
-                  style={{ left, top, width, height }}
-                  className="absolute border-2 border-rose-500 bg-rose-500/10 group flex items-start justify-end p-1 hover:bg-rose-500/25 transition"
+            {reviewTool === "erase" && (
+              <div className="flex items-center gap-2 pl-1">
+                <label className="text-[11px] font-semibold text-slate-600 flex items-center gap-1.5">
+                  Size:
+                  <input
+                    type="range"
+                    min={6}
+                    max={60}
+                    value={brushRadius}
+                    onChange={(e) => setBrushRadius(Number(e.target.value))}
+                    className="w-20 accent-rose-600 cursor-pointer"
+                  />
+                  <span className="font-mono text-[10px] w-7">{brushRadius}px</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={undoLastErase}
+                  disabled={activeStrokes.length === 0}
+                  className="px-2 py-1 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-[11px] font-bold rounded-md disabled:opacity-35"
                 >
+                  ↩ Undo
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className="text-xs font-semibold text-slate-600">
+              {currentBoxes.length} Sketches Found
+            </span>
+            <button
+              onClick={confirmCrops}
+              disabled={isUploading}
+              className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl shadow-md shadow-blue-500/20 transition disabled:opacity-50"
+            >
+              {isUploading
+                ? "Cropping..."
+                : uploadData && currentPageIdx < uploadData.total_pages - 1
+                ? "Confirm & Next Page →"
+                : "Confirm & Send to Queue →"}
+            </button>
+          </div>
+        </div>
+
+        <div
+          className={`relative border border-slate-300 rounded-xl overflow-hidden self-center select-none bg-slate-50 ${
+            reviewTool === "erase" ? "cursor-none" : "cursor-crosshair"
+          }`}
+          onMouseDown={handleMouseDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUp}
+          onMouseLeave={() => {
+            setCursorPos(null);
+            if (isDrawing) handleMouseUp();
+          }}
+        >
+          <img
+            ref={imageRef}
+            src={getImageUrl(activePage.page_image_url)}
+            alt="Page Scan"
+            onLoad={(e) => {
+              const target = e.currentTarget;
+              setImgDimensions({ width: target.clientWidth, height: target.clientHeight });
+            }}
+            className="max-h-[680px] w-auto object-contain block pointer-events-none"
+          />
+
+          {/* Rendered White Circular Eraser Strokes */}
+          <svg
+            className="absolute inset-0 w-full h-full pointer-events-none"
+            style={{ width: imgDimensions?.width || "100%", height: imgDimensions?.height || "100%" }}
+          >
+            {[...activeStrokes, ...(currentStroke.length ? [currentStroke] : [])].map(
+              (stroke, sIdx) =>
+                stroke.map((pt, pIdx) => (
+                  <circle
+                    key={`${sIdx}-${pIdx}`}
+                    cx={pt.x * scaleX}
+                    cy={pt.y * scaleY}
+                    r={pt.r * scaleX}
+                    fill="#ffffff"
+                  />
+                ))
+            )}
+          </svg>
+
+          {/* Live Circular Brush Cursor Preview */}
+          {reviewTool === "erase" && cursorPos && (
+            <div
+              style={{
+                left: cursorPos.x - brushRadius * scaleX,
+                top: cursorPos.y - brushRadius * scaleX,
+                width: brushRadius * 2 * scaleX,
+                height: brushRadius * 2 * scaleX,
+              }}
+              className="absolute rounded-full border-2 border-rose-500 bg-white/70 pointer-events-none"
+            />
+          )}
+
+          {currentBoxes.map((box, idx) => {
+            const left = box.x1 * scaleX;
+            const top = box.y1 * scaleY;
+            const width = (box.x2 - box.x1) * scaleX;
+            const height = (box.y2 - box.y1) * scaleY;
+
+            return (
+              <div
+                key={idx}
+                style={{ left, top, width, height }}
+                className={`absolute border-2 border-rose-500 bg-rose-500/10 group flex items-start justify-end p-1 transition ${
+                  reviewTool === "erase" ? "pointer-events-none opacity-60" : "hover:bg-rose-500/25"
+                }`}
+              >
+                {reviewTool === "box" && (
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
@@ -484,24 +737,25 @@ setFormData((prev) => ({ ...prev, main_category: prev.main_category || data.main
                   >
                     ✕
                   </button>
-                </div>
-              );
-            })}
+                )}
+              </div>
+            );
+          })}
 
-            {tempBox && (
-              <div
-                style={{
-                  left: tempBox.x1 * scaleX,
-                  top: tempBox.y1 * scaleY,
-                  width: (tempBox.x2 - tempBox.x1) * scaleX,
-                  height: (tempBox.y2 - tempBox.y1) * scaleY,
-                }}
-                className="absolute border-2 border-blue-500 bg-blue-500/20 pointer-events-none"
-              />
-            )}
-          </div>
+          {tempBox && reviewTool === "box" && (
+            <div
+              style={{
+                left: tempBox.x1 * scaleX,
+                top: tempBox.y1 * scaleY,
+                width: (tempBox.x2 - tempBox.x1) * scaleX,
+                height: (tempBox.y2 - tempBox.y1) * scaleY,
+              }}
+              className="absolute border-2 border-blue-500 bg-blue-500/20 pointer-events-none"
+            />
+          )}
         </div>
-      )}
+      </div>
+    )}
 
       {/* --- SUBVIEW 3: PENDING QUEUE & METADATA FORM --- */}
       {subView === "metadata" && (
@@ -540,7 +794,7 @@ setFormData((prev) => ({ ...prev, main_category: prev.main_category || data.main
               {pendingQueue.map((item) => {
                 const isCurrent = selectedQueueItem?.id === item.id;
                 return (
-                  <button
+                  <div
                     key={item.id}
                     onClick={() => {
                       setSelectedQueueItem(item);
@@ -552,20 +806,31 @@ setFormData((prev) => ({ ...prev, main_category: prev.main_category || data.main
                         setFormData(getInitialMetadataForm(dropdowns.main_categories?.[0] || ""));
                       }
                     }}
-                    className={`w-full rounded-xl border p-2 flex items-center gap-3 text-left transition ${
+                    className={`w-full rounded-xl border p-2 flex items-center justify-between gap-2 text-left cursor-pointer transition ${
                       isCurrent ? "border-rose-300 bg-rose-50 shadow-sm" : "border-slate-200 bg-white hover:bg-slate-50"
                     }`}
                   >
-                    <div className="h-10 w-10 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden flex items-center justify-center shrink-0">
-                      <img src={getImageUrl(item.image_url)} alt="Thumb" className="h-full w-full object-contain" />
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="h-10 w-10 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden flex items-center justify-center shrink-0">
+                        <img src={getImageUrl(item.image_url)} alt="Thumb" className="h-full w-full object-contain" />
+                      </div>
+                      <div className="truncate">
+                        <p className={`text-xs font-bold ${isCurrent ? "text-rose-600" : "text-slate-800"}`}>
+                          Crop #{item.id}
+                        </p>
+                        <p className="text-[10px] text-slate-400">Page {item.page_number} • {item.status}</p>
+                      </div>
                     </div>
-                    <div>
-                      <p className={`text-xs font-bold ${isCurrent ? "text-rose-600" : "text-slate-800"}`}>
-                        Crop #{item.id}
-                      </p>
-                      <p className="text-[10px] text-slate-400">Page {item.page_number} • {item.status}</p>
-                    </div>
-                  </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => handleDeletePendingCrop(item, e)}
+                      title="Delete wrongly cropped sketch"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-100/70 transition shrink-0"
+                    >
+                      🗑️
+                    </button>
+                  </div>
                 );
               })}
             </div>
@@ -633,13 +898,23 @@ setFormData((prev) => ({ ...prev, main_category: prev.main_category || data.main
                 <span className="text-xs text-slate-500">
                   Editing Crop <strong>#{selectedQueueItem.id}</strong> (Page {selectedQueueItem.page_number})
                 </span>
-                <button
-                  onClick={handleMetadataSubmit}
-                  disabled={isSubmitting}
-                  className="px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition disabled:opacity-50"
-                >
-                  {isSubmitting ? "Saving..." : "✓ Save Metadata & Next Queue Item →"}
-                </button>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleDeletePendingCrop(selectedQueueItem)}
+                    disabled={isSubmitting}
+                    className="px-4 py-2 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-600 font-bold text-xs rounded-xl transition disabled:opacity-50"
+                  >
+                    🗑️ Delete Sketch
+                  </button>
+                  <button
+                    onClick={handleMetadataSubmit}
+                    disabled={isSubmitting}
+                    className="px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition disabled:opacity-50"
+                  >
+                    {isSubmitting ? "Saving..." : "✓ Save Metadata & Next Queue Item →"}
+                  </button>
+                </div>
               </div>
             )}
           </div>

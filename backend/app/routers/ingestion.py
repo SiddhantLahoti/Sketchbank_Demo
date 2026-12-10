@@ -39,6 +39,7 @@ class ConfirmCropsRequest(BaseModel):
     page_number: int = 1
     page_image_path: str
     boxes: List[BoundingBox]
+    erase_points: List[dict] = []
     user_id: Optional[int] = None
 
 @router.post("/upload")
@@ -107,7 +108,15 @@ async def confirm_crops(payload: ConfirmCropsRequest, db: Session = Depends(get_
     if not os.path.exists(payload.page_image_path):
         raise HTTPException(status_code=404, detail="Source page image not found on server.")
 
-    full_page = Image.open(payload.page_image_path)
+    full_page = Image.open(payload.page_image_path).convert("RGB")
+    if payload.erase_points:
+        from PIL import ImageDraw
+        draw = ImageDraw.Draw(full_page)
+        for pt in payload.erase_points:
+            cx, cy, r = int(pt["x"]), int(pt["y"]), int(pt["r"])
+            draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(255, 255, 255))
+        full_page.save(payload.page_image_path, "PNG")
+
     created_crops = []
 
     for box in payload.boxes:
@@ -141,3 +150,45 @@ async def confirm_crops(payload: ConfirmCropsRequest, db: Session = Depends(get_
         "message": f"Successfully cropped {len(created_crops)} items.",
         "crops": created_crops
     }
+    
+class RotatePageRequest(BaseModel):
+    page_image_path: str
+
+@router.post("/rotate-page")
+def rotate_page(req: RotatePageRequest):
+    if not os.path.exists(req.page_image_path):
+        raise HTTPException(status_code=404, detail="Page image not found")
+
+    with Image.open(req.page_image_path) as img:
+        rotated = img.rotate(-90, expand=True)  # -90 in PIL = 90 degrees clockwise
+        rotated.save(req.page_image_path)
+        boxes = detect_sketches(rotated)
+        w, h = rotated.size
+
+    return {
+        "original_width": w,
+        "original_height": h,
+        "boxes": boxes,
+    }
+    
+@router.delete("/pending-crops/{crop_id}")
+def delete_pending_crop(crop_id: int, db: Session = Depends(get_db)):
+    crop = (
+        db.query(models.CroppedProduct)
+        .filter(models.CroppedProduct.id == crop_id)
+        .first()
+    )
+    if not crop:
+        raise HTTPException(status_code=404, detail="Pending crop not found.")
+    if crop.status != "PENDING":
+        raise HTTPException(status_code=400, detail="Only pending crops can be deleted.")
+
+    if crop.cropped_image_path and os.path.exists(crop.cropped_image_path):
+        try:
+            os.remove(crop.cropped_image_path)
+        except OSError:
+            pass
+
+    db.delete(crop)
+    db.commit()
+    return {"message": f"Deleted pending crop #{crop_id}"}

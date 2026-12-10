@@ -81,6 +81,25 @@ export const api = {
     });
   },
 
+  rotatePage: async (payload) => {
+    const res = await fetch("api/ingestion/rotate-page", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error((await res.json()).detail || "Failed to rotate page");
+    return res.json();
+  },
+
+  deletePendingCrop: async (cropId) => {
+    const res = await fetch(`${API_BASE}/api/ingestion/pending-crops/${cropId}`, {
+      method: "DELETE",
+    });
+    if (!res.ok) throw new Error((await res.json()).detail || "Failed to delete crop");
+    return res.json();
+  },
+  
+
   // --- 3. METADATA & PENDING QUEUE ---
   getMasterDropdowns() {
     return request("/api/metadata/dropdowns/master");

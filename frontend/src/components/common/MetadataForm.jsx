@@ -208,7 +208,7 @@ export default function MetadataForm({
                   type="text"
                   value={formData.style_number}
                   onChange={(e) => setFormData({ ...formData, style_number: e.target.value })}
-                  placeholder="e.g. ST-401 (Auto if empty)"
+                  placeholder="e.g. RG-10000-015 (Optional)"
                   className="w-full rounded border border-slate-300 px-2 py-1 text-xs font-bold text-blue-600 outline-none focus:border-blue-600"
                 />
               </div>
